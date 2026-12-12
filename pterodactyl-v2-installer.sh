@@ -114,7 +114,6 @@ CURRENT_STEP=""
 SPINNER_PID=""
 VC_TMPDIR=""
 ERROR_REPORTED=0
-DEBUG="${DEBUG:-0}"
 PANEL_COMMIT=""
 PANEL_COMMIT_OLD=""
 UPDATE_BACKUP=""
@@ -354,48 +353,27 @@ ui_input() {
     done
 }
 
-log_activity() {
-    tail -n 5 "${LOG_FILE}" 2>/dev/null \
-        | tr -d '\000-\010\013-\037' \
-        | sed -e 's/^\[[0-9-]* [0-9:]*\] //' -e 's/^[[:space:]]*//' -e '/^$/d' -e '/^====/d' \
-        | tail -n 1
-}
-
 spinner_start() {
-    local label=$1 plain=$2
+    local label=$1
 
     if (( ! UI_TTY )); then
-        printf '  -> %s\n' "${plain}" >&3
+        printf '  -> %s\n' "${label}" >&3
         return 0
     fi
 
-    local cols
-    cols="$(ui_columns)"
     printf '\033[?25l' >&3
     (
         trap - ERR INT TERM HUP EXIT
         set +e
         frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
         i=0
-        tick=0
         start=${SECONDS}
-        activity=""
         while :; do
             kill -0 "${MAIN_PID}" 2>/dev/null || exit 0
-            if (( tick % 5 == 0 )); then
-                activity="$(log_activity)"
-            fi
-            elapsed="$(( SECONDS - start ))s"
-            room=$(( cols - ${#plain} - ${#elapsed} - 10 ))
-            line=""
-            if (( room > 10 )) && [[ -n "${activity}" ]]; then
-                line=" · $(ui_fit "${activity}" "${room}")"
-            fi
-            printf '\r\033[2K  %s%s%s %s %s%s%s%s' \
+            printf '\r\033[2K  %s%s%s %s %s%ss%s' \
                 "${C_ACCENT}" "${frames[i]}" "${C_RESET}" "${label}" \
-                "${C_DIM}" "${elapsed}" "${line}" "${C_RESET}" >&3
+                "${C_DIM}" "$(( SECONDS - start ))" "${C_RESET}" >&3
             i=$(( (i + 1) % ${#frames[@]} ))
-            tick=$(( tick + 1 ))
             sleep 0.1
         done
     ) &
@@ -426,15 +404,11 @@ run_step() {
     local started=${SECONDS}
 
     _to_log "==== ${tag} ${label} ===="
-    if (( DEBUG )); then
-        _term "  ${C_ACCENT}→${C_RESET} ${C_DIM}${tag}${C_RESET} ${C_BOLD}${label}${C_RESET}"
-        "$@" > >(tee -a "${LOG_FILE}" | sed -u "s/^/      /" >&3) 2>&1 </dev/null
-        wait "$!" 2>/dev/null || true
-    else
-        spinner_start "${C_DIM}${tag}${C_RESET} ${label}" "${tag} ${label}"
-        "$@" >>"${LOG_FILE}" 2>&1 </dev/null
-        spinner_stop
-    fi
+    spinner_start "${C_DIM}${tag}${C_RESET} ${label}"
+
+    "$@" >>"${LOG_FILE}" 2>&1 </dev/null
+
+    spinner_stop
     IN_STEP=0
     CURRENT_STEP=""
 
@@ -465,7 +439,7 @@ vc_mktemp() {
 log() {
     local IFS=' ' msg="$*"
     _to_log "→ ${msg}"
-    if (( ! IN_STEP || DEBUG )); then
+    if (( ! IN_STEP )); then
         _term "  ${C_ACCENT}→${C_RESET} ${msg}"
     fi
 }
@@ -711,18 +685,14 @@ generate_passwords() {
     ADMIN_PASSWORD="Vc!$(openssl rand -hex 16)A7"
 }
 
-apt_get() {
-    apt-get -o DPkg::Lock::Timeout=600 "$@"
-}
-
 install_dependencies() {
     rm -f /etc/apt/sources.list.d/redis.list /usr/share/keyrings/redis-archive-keyring.gpg
 
     log "Updating APT package lists..."
-    apt_get update
+    apt-get update
 
     log "Installing base packages..."
-    DEBIAN_FRONTEND=noninteractive apt_get install -y \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y \
         software-properties-common \
         curl \
         apt-transport-https \
@@ -749,10 +719,10 @@ install_dependencies() {
         > /etc/apt/sources.list.d/redis.list
     chmod 0644 /etc/apt/sources.list.d/redis.list
 
-    apt_get update
+    apt-get update
 
     log "Installing Pterodactyl dependencies..."
-    DEBIAN_FRONTEND=noninteractive apt_get install -y \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y \
         php8.3 \
         php8.3-common \
         php8.3-cli \
@@ -787,7 +757,7 @@ install_composer() {
 install_nodejs() {
     log "Installing Node.js 22..."
     ( umask 022; curl -fsSL https://deb.nodesource.com/setup_22.x | bash - )
-    DEBIAN_FRONTEND=noninteractive apt_get install -y nodejs
+    DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
 
     local node_major
     node_major="$(node -p 'process.versions.node.split(".")[0]')"
@@ -2563,7 +2533,7 @@ obtain_ssl_certificates() {
     if (( ${#missing[@]} )); then
         if ! command -v certbot >/dev/null 2>&1; then
             log "Installing certbot..."
-            if ! { apt_get update && apt_get install -y certbot; }; then
+            if ! { apt-get update && apt-get install -y certbot; }; then
                 ssl_unavailable "certbot could not be installed"
                 return 0
             fi
@@ -3437,33 +3407,7 @@ run_update() {
     print_update_summary
 }
 
-usage() {
-    cat <<EOF
-Pterodactyl v2 Installer ${INSTALLER_VERSION} ${INSTALLER_CREDIT}
-
-Usage: bash pterodactyl-v2-installer.sh [--debug]
-
-  --debug   Show the full output of every step (also: DEBUG=1)
-  --help    Show this help
-
-Log: ${LOG_FILE}
-EOF
-}
-
-parse_args() {
-    case "${DEBUG}" in 1|yes|true) DEBUG=1 ;; *) DEBUG=0 ;; esac
-    while (( $# )); do
-        case "$1" in
-            -d|--debug) DEBUG=1 ;;
-            -h|--help) usage; exit 0 ;;
-            *) printf 'Unknown option: %s\n\n' "$1" >&2; usage >&2; exit 2 ;;
-        esac
-        shift
-    done
-}
-
 main() {
-    parse_args "$@"
     ui_init
     require_root
     log_init
@@ -3472,7 +3416,7 @@ main() {
     ui_require_terminal
 
     ui_header
-    _term "  ${C_DIM}v${INSTALLER_VERSION} · ${PRETTY_NAME:-Ubuntu} · $(hostname -s)$( (( DEBUG )) && printf ' · debug')${C_RESET}"
+    _term "  ${C_DIM}v${INSTALLER_VERSION} · ${PRETTY_NAME:-Ubuntu} · $(hostname -s)${C_RESET}"
     _term ""
     ui_select "What would you like to do?" \
         "Install Pterodactyl v2" \
