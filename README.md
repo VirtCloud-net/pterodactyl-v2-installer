@@ -20,6 +20,12 @@ curl -fsSL https://raw.githubusercontent.com/VirtCloud-net/pterodactyl-v2-instal
 bash installer.sh
 ```
 
+To see the full output of every step, add `--debug`:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/VirtCloud-net/pterodactyl-v2-installer/main/pterodactyl-v2-installer.sh) --debug
+```
+
 The installer opens a menu. Use the arrow keys to choose and Enter to confirm:
 
 | Option | What it does |
@@ -28,7 +34,7 @@ The installer opens a menu. Use the arrow keys to choose and Enter to confirm:
 | Update Pterodactyl v2 | Updates an existing panel to the latest `2.0-develop` commit and Wings to the latest release. Backs up the panel files and database first. |
 | Configure existing panel | Changes the address of an existing panel: domain or IP, DNS check, Let's Encrypt SSL and HTTP → HTTPS redirect. |
 
-The output stays minimal: one line per step, health checks only show problems, and a short summary at the end. Full command output goes to `/var/log/pterodactyl-v2-installer.log`.
+The output stays minimal: one line per step that shows the current activity, health checks only show problems, and a short summary at the end. Full command output goes to `/var/log/pterodactyl-v2-installer.log`.
 
 ## Installation
 
