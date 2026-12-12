@@ -41,7 +41,9 @@ Installs on a fresh server only; it stops if a panel already exists in `/var/www
 - Pterodactyl Panel 2.0 with PHP 8.4, MariaDB 11.8 LTS, Redis (official repository, latest), NGINX, Composer (latest) and Node.js 24 LTS
 - Docker and Wings
 - A default admin user
-- A `Local` location with a node and Wings configuration for this server
+- A `VirtCloud.net` location with node `node01` and its Wings configuration
+- Node disk space: 90% of the free disk space (10% stays free for the system)
+- Maximum web upload file size of 250 MB (node, NGINX and PHP)
 - 50 allocations on `0.0.0.0` (ports `25565`–`25614`), shown in the panel with the server IP as alias
 - A local database host for game server databases
 

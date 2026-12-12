@@ -40,8 +40,10 @@ DBNODE_PORT="3306"
 PANEL_HTTP_PORT="80"
 PANEL_HTTPS_PORT="443"
 
-LOCATION_SHORT="Local"
-LOCATION_LONG="Created by pterodactyl-v2-installer"
+LOCATION_SHORT="VirtCloud.net"
+LOCATION_LONG="VirtCloud.net"
+NODE_NAME="node01"
+UPLOAD_SIZE_MB="250"
 NODE_DESCRIPTION="Pterodactyl node"
 NODE_DAEMON_PORT="8080"
 NODE_SFTP_PORT="2022"
@@ -1042,7 +1044,7 @@ nginx_panel_locations() {
     access_log off;
     error_log /var/log/nginx/pterodactyl.app-error.log error;
 
-    client_max_body_size 100m;
+    client_max_body_size ${UPLOAD_SIZE_MB}m;
     client_body_timeout 120s;
     sendfile off;
 
@@ -1053,7 +1055,7 @@ nginx_panel_locations() {
 
         include fastcgi_params;
 
-        fastcgi_param PHP_VALUE "upload_max_filesize = 100M \n post_max_size=100M";
+        fastcgi_param PHP_VALUE "upload_max_filesize = ${UPLOAD_SIZE_MB}M \n post_max_size=${UPLOAD_SIZE_MB}M";
         fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
         fastcgi_param HTTP_PROXY "";
         fastcgi_intercept_errors off;
@@ -1307,11 +1309,7 @@ calculate_node_resources() {
         NODE_MEMORY_MB=$((total_ram_mb * 75 / 100))
     fi
 
-    if (( available_disk_mb > 10240 )); then
-        NODE_DISK_MB=$((available_disk_mb - 5120))
-    else
-        NODE_DISK_MB=$((available_disk_mb * 80 / 100))
-    fi
+    NODE_DISK_MB=$((available_disk_mb * 90 / 100))
 
     (( NODE_MEMORY_MB >= 512 )) || fatal "Not enough RAM available for a Pterodactyl node."
     (( NODE_DISK_MB >= 1024 )) || fatal "Not enough disk space available for a Pterodactyl node."
@@ -1339,8 +1337,6 @@ create_location_and_node() {
 
     [[ "${LOCATION_ID}" =~ ^[0-9]+$ ]] || fatal "Could not determine the location ID."
 
-    NODE_NAME="Node - $(hostname -s)"
-
     log "Creating node '${NODE_NAME}'..."
 
     panel_artisan p:node:make \
@@ -1357,7 +1353,7 @@ create_location_and_node() {
         --overallocateMemory=0 \
         --maxDisk="${NODE_DISK_MB}" \
         --overallocateDisk=0 \
-        --uploadSize=100 \
+        --uploadSize="${UPLOAD_SIZE_MB}" \
         --daemonListeningPort="${NODE_DAEMON_PORT}" \
         --daemonSFTPPort="${NODE_SFTP_PORT}" \
         --daemonBase="${NODE_BASE}"
