@@ -20,6 +20,8 @@ MARKER_FILE="${MARKER_DIR}/pterodactyl-installed"
 PANEL_COMMIT_FILE="${MARKER_DIR}/panel-commit"
 PANEL_BRANCH="2.0-develop"
 BACKUP_ROOT="/var/backups/pterodactyl"
+BACKUP_KEEP=3
+LOG_KEEP=3
 
 NGINX_SITE="/etc/nginx/sites-available/pterodactyl.conf"
 NGINX_ENABLED_SITE="/etc/nginx/sites-enabled/pterodactyl.conf"
@@ -626,7 +628,19 @@ trap 'on_interrupt TERM' TERM
 trap 'on_interrupt HUP' HUP
 trap on_exit EXIT
 
+rotate_log() {
+    local i
+    [[ -s "${LOG_FILE}" ]] || return 0
+    for (( i = LOG_KEEP; i > 1; i-- )); do
+        if [[ -e "${LOG_FILE}.$(( i - 1 ))" ]]; then
+            mv -f "${LOG_FILE}.$(( i - 1 ))" "${LOG_FILE}.${i}"
+        fi
+    done
+    mv -f "${LOG_FILE}" "${LOG_FILE}.1"
+}
+
 log_init() {
+    rotate_log
     if [[ ! -e "${LOG_FILE}" ]]; then
         install -m 0600 /dev/null "${LOG_FILE}"
     fi
@@ -3402,6 +3416,32 @@ update_backup() {
     log "Backup saved to ${UPDATE_BACKUP}."
 }
 
+checks_passed() {
+    local name
+    for name in "${CHECK_ORDER[@]}"; do
+        [[ "${CHECKS[${name}]}" != "FAIL" ]] || return 1
+    done
+    return 0
+}
+
+prune_update_backups() {
+    local dir count
+    local -a dirs=()
+
+    [[ -d "${BACKUP_ROOT}" ]] || return 0
+    while IFS= read -r dir; do
+        dirs+=("${dir}")
+    done < <(find "${BACKUP_ROOT}" -mindepth 1 -maxdepth 1 -type d \
+        -regextype posix-extended -regex '.*/[0-9]{8}-[0-9]{6}(-[0-9]+)?' | sort)
+    count=$(( ${#dirs[@]} - BACKUP_KEEP ))
+    (( count > 0 )) || return 0
+    for dir in "${dirs[@]:0:count}"; do
+        [[ "${dir}" != "${UPDATE_BACKUP}" ]] || continue
+        rm -rf -- "${dir}"
+        _to_log "Removed old backup ${dir}"
+    done
+}
+
 update_maintenance_on() {
     panel_artisan down
 }
@@ -3454,7 +3494,7 @@ print_update_summary() {
         ui_kv "Wings" "${WINGS_VERSION_OLD:-unknown} → ${WINGS_VERSION_NEW}"
     fi
     ui_kv "Stack" "$(stack_versions)"
-    ui_kv "Backup" "${UPDATE_BACKUP}"
+    ui_kv "Backup" "${UPDATE_BACKUP} ${C_DIM}(last ${BACKUP_KEEP} kept)${C_RESET}"
     ui_kv "Log" "${LOG_FILE}"
 
     ui_warnings
@@ -3519,6 +3559,9 @@ run_update() {
     run_steps "${steps[@]}"
 
     final_checks update
+    if checks_passed; then
+        prune_update_backups
+    fi
     print_update_summary
 }
 

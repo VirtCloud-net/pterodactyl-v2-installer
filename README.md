@@ -33,6 +33,8 @@ The output stays minimal: one line per step, health checks only show problems, a
 tail -f /var/log/pterodactyl-v2-installer.log
 ```
 
+Each run starts a fresh log. The logs of the previous 3 runs are kept as `.log.1` (newest) to `.log.3`.
+
 ## Installation
 
 Installs on a fresh server only; it stops if a panel already exists in `/var/www/pterodactyl`.
@@ -60,6 +62,8 @@ Updates a panel in `/var/www/pterodactyl`, also one that this installer did not 
 6. Updates Wings to the latest release when Wings is installed. The old binary is kept in the backup folder.
 
 If a step fails, the panel stays in maintenance mode and the installer shows where the backup is.
+
+After a successful update (all health checks pass), only the 3 newest backups are kept and older ones are removed. The backup of the update that just ran is always kept, so you can still roll back if a problem shows up later.
 
 ## Domain, DNS and SSL
 
