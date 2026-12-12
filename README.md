@@ -28,7 +28,11 @@ The installer opens a menu. Use the arrow keys to choose and Enter to confirm:
 | Update Pterodactyl v2 | Updates an existing panel to the latest `2.0-develop` commit and Wings to the latest release. Backs up the panel files and database first. |
 | Configure existing panel | Changes the address of an existing panel: domain or IP, DNS check, Let's Encrypt SSL and HTTP → HTTPS redirect. |
 
-The output stays minimal: one line per step, health checks only show problems, and a short summary at the end. Full command output goes to `/var/log/pterodactyl-v2-installer.log`.
+The output stays minimal: one line per step, health checks only show problems, and a short summary at the end. Full command output goes to `/var/log/pterodactyl-v2-installer.log`. To see what the installer is doing, run this in a second SSH session:
+
+```bash
+tail -f /var/log/pterodactyl-v2-installer.log
+```
 
 ## Installation
 
