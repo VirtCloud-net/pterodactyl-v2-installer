@@ -38,7 +38,7 @@ tail -f /var/log/pterodactyl-v2-installer.log
 
 Installs on a fresh server only; it stops if a panel already exists in `/var/www/pterodactyl`.
 
-- Pterodactyl Panel 2.0 with PHP 8.3, MariaDB, Redis, NGINX, Composer and Node.js 22
+- Pterodactyl Panel 2.0 with PHP 8.4, MariaDB 11.8 LTS, Redis (official repository, latest), NGINX, Composer (latest) and Node.js 24 LTS
 - Docker and Wings
 - A default admin user
 - A `Local` location with a node and Wings configuration for this server
@@ -53,9 +53,10 @@ Updates a panel in `/var/www/pterodactyl`, also one that this installer did not 
 
 1. Backs up the panel files (without `vendor` and `node_modules`) and the database to `/var/backups/pterodactyl/<timestamp>/`.
 2. Puts the panel in maintenance mode.
-3. Downloads the latest `2.0-develop` commit, then runs `composer install`, builds the frontend and runs the migrations.
-4. Fixes file permissions, restarts PHP-FPM, NGINX and the queue worker, and turns maintenance mode off.
-5. Updates Wings to the latest release when Wings is installed. The old binary is kept in the backup folder.
+3. Upgrades the stack: PHP to 8.4 (NGINX is switched to the new PHP-FPM socket), MariaDB to 11.8 LTS, Node.js to 24 LTS, plus the latest NGINX, Redis and Composer. Changed config files are kept.
+4. Downloads the latest `2.0-develop` commit, then runs `composer install`, builds the frontend and runs the migrations.
+5. Fixes file permissions, restarts PHP-FPM, NGINX and the queue worker, and turns maintenance mode off.
+6. Updates Wings to the latest release when Wings is installed. The old binary is kept in the backup folder.
 
 If a step fails, the panel stays in maintenance mode and the installer shows where the backup is.
 

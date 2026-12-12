@@ -22,7 +22,10 @@ BACKUP_ROOT="/var/backups/pterodactyl"
 
 NGINX_SITE="/etc/nginx/sites-available/pterodactyl.conf"
 NGINX_ENABLED_SITE="/etc/nginx/sites-enabled/pterodactyl.conf"
-PHP_FPM_SOCKET="/run/php/php8.3-fpm.sock"
+PHP_VERSION="8.4"
+NODE_MAJOR="24"
+MARIADB_VERSION="11.8"
+PHP_FPM_SOCKET="/run/php/php${PHP_VERSION}-fpm.sock"
 LETSENCRYPT_WEBROOT="/var/www/letsencrypt"
 LETSENCRYPT_DIR="/etc/letsencrypt"
 WINGS_CONFIG="/etc/pterodactyl/config.yml"
@@ -704,11 +707,53 @@ install_dependencies() {
         git \
         openssl
 
-    if [[ "${VERSION_ID:-}" == "22.04" ]]; then
-        log "Adding PHP 8.3 repository..."
-        ( umask 022; LC_ALL=C.UTF-8 add-apt-repository -y ppa:ondrej/php )
-    fi
+    add_php_repository
+    add_mariadb_repository
+    add_redis_repository
+    apt-get update
 
+    log "Installing Pterodactyl dependencies..."
+    DEBIAN_FRONTEND=noninteractive apt-get install -y $(php_packages) mariadb-server nginx redis-server
+    use_php_cli
+
+    systemctl enable --now mariadb
+    systemctl enable --now redis-server
+    systemctl enable --now "php${PHP_VERSION}-fpm"
+    systemctl enable --now nginx
+}
+
+php_packages() {
+    local ext
+    printf 'php%s\n' "${PHP_VERSION}"
+    for ext in common cli gd mysql mbstring bcmath xml fpm curl zip intl; do
+        printf 'php%s-%s\n' "${PHP_VERSION}" "${ext}"
+    done
+}
+
+use_php_cli() {
+    if [[ -x "/usr/bin/php${PHP_VERSION}" ]]; then
+        update-alternatives --set php "/usr/bin/php${PHP_VERSION}"
+    fi
+}
+
+add_php_repository() {
+    if ls /etc/apt/sources.list.d/ 2>/dev/null | grep -q 'ondrej.*php'; then
+        return 0
+    fi
+    log "Adding PHP ${PHP_VERSION} repository..."
+    ( umask 022; LC_ALL=C.UTF-8 add-apt-repository -y ppa:ondrej/php )
+}
+
+add_mariadb_repository() {
+    log "Adding MariaDB ${MARIADB_VERSION} repository..."
+    local setup
+    setup="$(vc_mktemp)"
+    curl -fsSL https://r.mariadb.com/downloads/mariadb_repo_setup -o "${setup}"
+    ( umask 022; bash "${setup}" --mariadb-server-version="${MARIADB_VERSION}" --skip-maxscale )
+    rm -f "${setup}"
+}
+
+add_redis_repository() {
     log "Adding official Redis repository..."
     install -d -m 0755 /usr/share/keyrings
     curl -fsSL https://packages.redis.io/gpg \
@@ -718,31 +763,6 @@ install_dependencies() {
     echo "deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $(lsb_release -cs) main" \
         > /etc/apt/sources.list.d/redis.list
     chmod 0644 /etc/apt/sources.list.d/redis.list
-
-    apt-get update
-
-    log "Installing Pterodactyl dependencies..."
-    DEBIAN_FRONTEND=noninteractive apt-get install -y \
-        php8.3 \
-        php8.3-common \
-        php8.3-cli \
-        php8.3-gd \
-        php8.3-mysql \
-        php8.3-mbstring \
-        php8.3-bcmath \
-        php8.3-xml \
-        php8.3-fpm \
-        php8.3-curl \
-        php8.3-zip \
-        php8.3-intl \
-        mariadb-server \
-        nginx \
-        redis-server
-
-    systemctl enable --now mariadb
-    systemctl enable --now redis-server
-    systemctl enable --now php8.3-fpm
-    systemctl enable --now nginx
 }
 
 install_composer() {
@@ -754,14 +774,16 @@ install_composer() {
     composer --version
 }
 
+node_major() {
+    node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0
+}
+
 install_nodejs() {
-    log "Installing Node.js 22..."
-    ( umask 022; curl -fsSL https://deb.nodesource.com/setup_22.x | bash - )
+    log "Installing Node.js ${NODE_MAJOR}..."
+    ( umask 022; curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - )
     DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
 
-    local node_major
-    node_major="$(node -p 'process.versions.node.split(".")[0]')"
-    [[ "${node_major}" -ge 22 ]] || fatal "Node.js 22 or newer is required."
+    [[ "$(node_major)" -ge "${NODE_MAJOR}" ]] || fatal "Node.js ${NODE_MAJOR} or newer is required."
 
     node --version
     npm --version
@@ -1196,7 +1218,7 @@ configure_nginx() {
     rm -f /etc/nginx/sites-enabled/default
     write_nginx_config http "${SERVER_IP}"
 
-    systemctl restart php8.3-fpm
+    systemctl restart "php${PHP_VERSION}-fpm"
     systemctl restart nginx
 }
 
@@ -2919,7 +2941,7 @@ final_checks() {
         PTEROQ_STABLE="no"
     fi
     if [[ "${context}" == "install" ]]; then
-        { systemctl restart php8.3-fpm; systemctl reload-or-restart nginx; } >>"${LOG_FILE}" 2>&1 || true
+        { systemctl restart "php${PHP_VERSION}-fpm"; systemctl reload-or-restart nginx; } >>"${LOG_FILE}" 2>&1 || true
     fi
     IN_STEP=0
 
@@ -2930,7 +2952,7 @@ final_checks() {
     fi
 
     if [[ "${context}" == "install" ]]; then
-        services=("MariaDB|mariadb" "Redis|redis-server" "PHP-FPM|php8.3-fpm" "NGINX|nginx" "pteroq|pteroq" "Docker|docker" "Wings|wings")
+        services=("MariaDB|mariadb" "Redis|redis-server" "PHP-FPM|php${PHP_VERSION}-fpm" "NGINX|nginx" "pteroq|pteroq" "Docker|docker" "Wings|wings")
         ports+=("${NODE_DAEMON_PORT}" "${NODE_SFTP_PORT}" "${DBNODE_PORT}")
     else
         services=("NGINX|nginx" "PHP-FPM|$(basename "${PHP_FPM_SOCKET}" .sock)")
@@ -3101,6 +3123,7 @@ print_install_summary() {
     ui_kv "Node" "${NODE_URL}"
     ui_kv "SSL" "$(ssl_summary_value)"
     ui_kv "Admin" "${ADMIN_USERNAME} (${ADMIN_EMAIL})"
+    ui_kv "Stack" "$(stack_versions)"
     ui_kv "Credentials" "${CREDENTIALS_FILE}"
     ui_kv "Log" "${LOG_FILE}"
     ui_kv "Ports" "TCP ${ports} · TCP/UDP ${ALLOCATION_PORT_START}-${ALLOCATION_PORT_END}"
@@ -3171,7 +3194,7 @@ run_install() {
     local -a steps=(
         "Installing system packages|install_dependencies"
         "Installing Composer|install_composer"
-        "Installing Node.js 22|install_nodejs"
+        "Installing Node.js ${NODE_MAJOR}|install_nodejs"
         "Downloading Pterodactyl Panel 2.0|download_panel"
         "Building panel frontend|build_frontend"
         "Creating panel database|configure_panel_database"
@@ -3254,6 +3277,95 @@ run_configure() {
 
     final_checks configure
     print_configure_summary
+}
+
+APT_KEEP_CONFIG=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+
+stack_versions() {
+    local php mariadb node nginx redis
+    php="$(php -r 'echo PHP_VERSION;' 2>/dev/null || true)"
+    mariadb="$(mariadb --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+-MariaDB' | cut -d- -f1 || true)"
+    node="$(node -v 2>/dev/null | tr -d v || true)"
+    nginx="$(nginx -v 2>&1 | grep -oE 'nginx/[0-9.]+' | cut -d/ -f2 || true)"
+    redis="$(redis-server --version 2>/dev/null | grep -oE 'v=[0-9.]+' | cut -d= -f2 || true)"
+    printf 'PHP %s · MariaDB %s · Node %s · NGINX %s · Redis %s' \
+        "${php:-?}" "${mariadb:-?}" "${node:-?}" "${nginx:-?}" "${redis:-?}"
+}
+
+version_lt() {
+    [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" == "$1" ]]
+}
+
+update_php() {
+    local current old_unit
+    current="$(basename "${PHP_FPM_SOCKET}" .sock)"
+    current="${current#php}"
+    current="${current%-fpm}"
+
+    add_php_repository
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_KEEP_CONFIG[@]}" $(php_packages)
+    use_php_cli
+    systemctl enable --now "php${PHP_VERSION}-fpm"
+
+    if [[ "${current}" == "${PHP_VERSION}" ]]; then
+        return 0
+    fi
+
+    if [[ ! -f "${NGINX_SITE}" ]]; then
+        warn "${NGINX_SITE} not found; point your NGINX config to /run/php/php${PHP_VERSION}-fpm.sock yourself."
+        STEP_NOTE="PHP ${PHP_VERSION} installed, NGINX not switched"
+        return 0
+    fi
+    log "Switching NGINX from PHP ${current} to PHP ${PHP_VERSION}..."
+    cp -a "${NGINX_SITE}" "${UPDATE_BACKUP}/$(basename "${NGINX_SITE}")"
+    sed -i "s#unix:/run/php/php[0-9.]*-fpm\.sock#unix:/run/php/php${PHP_VERSION}-fpm.sock#g" "${NGINX_SITE}"
+    if ! nginx -t; then
+        cp -a "${UPDATE_BACKUP}/$(basename "${NGINX_SITE}")" "${NGINX_SITE}"
+        fatal "NGINX rejected the PHP ${PHP_VERSION} socket; the old configuration was restored."
+    fi
+    systemctl reload nginx
+    PHP_FPM_SOCKET="/run/php/php${PHP_VERSION}-fpm.sock"
+
+    old_unit="php${current}-fpm"
+    if [[ -n "${current}" ]] && systemctl cat "${old_unit}.service" >/dev/null 2>&1; then
+        systemctl disable --now "${old_unit}" || true
+    fi
+}
+
+update_mariadb() {
+    local current
+    if ! systemctl cat mariadb.service >/dev/null 2>&1; then
+        STEP_NOTE="MariaDB is not installed on this server"
+        return 0
+    fi
+    current="$(mariadb --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+-MariaDB' | cut -d- -f1 || true)"
+
+    add_mariadb_repository
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_KEEP_CONFIG[@]}" mariadb-server mariadb-client
+    systemctl enable mariadb
+    systemctl restart mariadb
+    if [[ -n "${current}" ]] && version_lt "${current}" "${MARIADB_VERSION}"; then
+        mariadb-upgrade --force
+    fi
+    systemctl is-active --quiet mariadb || fatal "MariaDB did not start after the upgrade (see: journalctl -u mariadb)."
+}
+
+update_other_packages() {
+    if version_lt "$(node_major)" "${NODE_MAJOR}"; then
+        ( umask 022; curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - )
+    fi
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_KEEP_CONFIG[@]}" nodejs
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade "${APT_KEEP_CONFIG[@]}" nginx redis-server
+    nginx -t
+    systemctl reload-or-restart nginx
+    if systemctl cat redis-server.service >/dev/null 2>&1; then
+        systemctl restart redis-server
+    fi
+    if [[ -x /usr/local/bin/composer ]]; then
+        composer self-update --no-interaction
+    fi
 }
 
 update_failure_hint() {
@@ -3344,6 +3456,7 @@ print_update_summary() {
     if [[ -n "${WINGS_VERSION_NEW}" ]]; then
         ui_kv "Wings" "${WINGS_VERSION_OLD:-unknown} → ${WINGS_VERSION_NEW}"
     fi
+    ui_kv "Stack" "$(stack_versions)"
     ui_kv "Backup" "${UPDATE_BACKUP}"
     ui_kv "Log" "${LOG_FILE}"
 
@@ -3374,6 +3487,8 @@ run_update() {
     ui_kv "Panel" "${PANEL_URL:-unknown}"
     ui_kv "Current" "${PANEL_BRANCH} @ $(short_commit "${PANEL_COMMIT_OLD}")"
     ui_kv "Latest" "${PANEL_BRANCH} @ $(short_commit "${PANEL_COMMIT}")"
+    ui_kv "Stack" "$(stack_versions)"
+    ui_kv "Target" "PHP ${PHP_VERSION} · MariaDB ${MARIADB_VERSION} · Node ${NODE_MAJOR} · latest NGINX/Redis/Composer"
     if [[ -n "${WINGS_VERSION_OLD}" ]]; then
         ui_kv "Wings" "${WINGS_VERSION_OLD} → latest release"
     fi
@@ -3389,6 +3504,9 @@ run_update() {
     local -a steps=(
         "Backing up panel and database|update_backup"
         "Enabling maintenance mode|update_maintenance_on"
+        "Updating PHP to ${PHP_VERSION}|update_php"
+        "Updating MariaDB to ${MARIADB_VERSION}|update_mariadb"
+        "Updating Node.js, NGINX, Redis and Composer|update_other_packages"
         "Downloading Pterodactyl Panel 2.0|update_download_panel"
         "Installing PHP dependencies|update_php_dependencies"
         "Building panel frontend|build_frontend"
