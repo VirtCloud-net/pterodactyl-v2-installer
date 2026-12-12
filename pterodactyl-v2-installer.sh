@@ -858,7 +858,7 @@ panel_fetch_source() {
     mkdir -p "${src}" "${PANEL_DIR}"
     curl -fLo "${src}/panel.zip" "https://github.com/pterodactyl/panel/archive/${ref}.zip"
     unzip -q "${src}/panel.zip" -d "${src}"
-    cp -a "${src}"/panel-*/. "${PANEL_DIR}/"
+    cp -r --no-preserve=ownership "${src}"/panel-*/. "${PANEL_DIR}/"
     rm -rf "${src}"
 
     chmod -R 755 "${PANEL_DIR}/storage" "${PANEL_DIR}/bootstrap/cache"
@@ -2051,7 +2051,16 @@ env_set() {
 }
 
 panel_owner() {
-    stat -c '%U:%G' "${PANEL_DIR}/storage" 2>/dev/null || echo 'www-data:www-data'
+    local ver conf user group
+    ver="$(basename "${PHP_FPM_SOCKET}" .sock)"
+    ver="${ver#php}"
+    ver="${ver%-fpm}"
+    conf="/etc/php/${ver}/fpm/pool.d/www.conf"
+    user="$(sed -nE 's/^[[:space:]]*user[[:space:]]*=[[:space:]]*([^[:space:];]+).*/\1/p' "${conf}" 2>/dev/null | head -n1 || true)"
+    group="$(sed -nE 's/^[[:space:]]*group[[:space:]]*=[[:space:]]*([^[:space:];]+).*/\1/p' "${conf}" 2>/dev/null | head -n1 || true)"
+    if [[ -z "${user}" || "${user}" == "root" ]]; then user="www-data"; fi
+    if [[ -z "${group}" || "${group}" == "root" ]]; then group="${user}"; fi
+    printf '%s:%s' "${user}" "${group}"
 }
 
 panel_artisan() {
@@ -3451,7 +3460,7 @@ update_mariadb() {
     fi
     current="$(mariadb --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+-MariaDB' | cut -d- -f1 || true)"
 
-    if ! grep -qs "mariadb-server/${MARIADB_VERSION}/" /etc/apt/sources.list.d/mariadb.list; then
+    if ! grep -qs "mariadb-server/${MARIADB_VERSION}/" /etc/apt/sources.list.d/mariadb.list /etc/apt/sources.list.d/mariadb.sources; then
         add_mariadb_repository
         APT_REFRESHED=0
     fi
@@ -3610,7 +3619,13 @@ update_wings() {
 
     latest="$(wings_latest_version)"
     if [[ -n "${latest}" && "${latest#v}" == "${WINGS_VERSION_OLD#v}" ]]; then
-        STEP_SKIP="already on ${WINGS_VERSION_OLD}"
+        if systemctl is-active --quiet wings; then
+            STEP_SKIP="already on ${WINGS_VERSION_OLD}"
+            return 0
+        fi
+        systemctl reset-failed wings 2>/dev/null || true
+        systemctl restart wings
+        wings_wait_stable || fatal "Wings does not start (see: journalctl -u wings)."
         return 0
     fi
 
