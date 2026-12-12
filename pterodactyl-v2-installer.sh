@@ -1306,6 +1306,11 @@ wings_download_url() {
     printf 'https://github.com/pterodactyl/wings/releases/latest/download/wings_linux_%s' "${arch}"
 }
 
+wings_latest_version() {
+    curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/pterodactyl/wings/releases/latest 2>/dev/null \
+        | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+[^/]*$' || true
+}
+
 wings_version() {
     /usr/local/bin/wings version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+[^ ]*' | head -n1 || true
 }
@@ -2751,16 +2756,28 @@ PY
     grep -q '^uuid:' "${WINGS_CONFIG}" && grep -q '^remote:' "${WINGS_CONFIG}" && grep -q '^api:' "${WINGS_CONFIG}"
 }
 
+wings_wait_stable() {
+    local i up=0
+    for (( i = 0; i < 40; i++ )); do
+        sleep 1
+        if systemctl is-active --quiet wings; then
+            up=$(( up + 1 ))
+            (( up < 8 )) || return 0
+        else
+            up=0
+        fi
+    done
+    return 1
+}
+
 restart_wings() {
     systemctl restart wings
-
-    sleep 3
-    if systemctl is-active --quiet wings && { sleep 3; systemctl is-active --quiet wings; }; then
+    if wings_wait_stable; then
         log "Wings restarted."
         return 0
     fi
 
-    journalctl -u wings --no-pager -n 30 || true
+    journalctl -u wings --no-pager -n 60 | grep -vE 'wings\[[0-9]+\]: +(github\.com|runtime|main\.|[a-z0-9_./-]+\.go:[0-9]+)' || true
     fatal "Wings did not start with the new configuration (see: journalctl -u wings)."
 }
 
@@ -3528,7 +3545,14 @@ update_maintenance_off() {
 }
 
 update_wings() {
-    local tmp=/usr/local/bin/.wings.new
+    local tmp=/usr/local/bin/.wings.new latest
+
+    latest="$(wings_latest_version)"
+    if [[ -n "${latest}" && "${latest#v}" == "${WINGS_VERSION_OLD#v}" ]]; then
+        STEP_NOTE="already on ${WINGS_VERSION_OLD}"
+        return 0
+    fi
+
     curl -fL -o "${tmp}" "$(wings_download_url)"
     chmod 0755 "${tmp}"
     if ! "${tmp}" version >/dev/null 2>&1; then
@@ -3537,7 +3561,15 @@ update_wings() {
     fi
     cp -f /usr/local/bin/wings "${UPDATE_BACKUP}/wings" 2>/dev/null || true
     mv -f "${tmp}" /usr/local/bin/wings
-    restart_wings
+    systemctl restart wings
+    if ! wings_wait_stable; then
+        journalctl -u wings --no-pager -n 60 | grep -vE 'wings\[[0-9]+\]: +(github\.com|runtime|main\.|[a-z0-9_./-]+\.go:[0-9]+)' || true
+        if [[ -f "${UPDATE_BACKUP}/wings" ]]; then
+            cp -f "${UPDATE_BACKUP}/wings" /usr/local/bin/wings
+            systemctl restart wings || true
+        fi
+        fatal "The new Wings did not start; the previous Wings binary was put back (see: journalctl -u wings)."
+    fi
     WINGS_VERSION_NEW="$(wings_version)"
 }
 
