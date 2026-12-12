@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+#
+# pterodactyl-v2-installer
+# install, update or configure pterodactyl panel 2.0 + wings on ubuntu 22.04 / 24.04
+#
+# milan - virtcloud.net
+# https://github.com/VirtCloud-net/pterodactyl-v2-installer
+# license: polyform noncommercial 1.0.0
+#
+# usage: bash <(curl -fsSL https://raw.githubusercontent.com/VirtCloud-net/pterodactyl-v2-installer/main/pterodactyl-v2-installer.sh)
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -8,6 +17,8 @@ export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 export COMPOSER_ALLOW_SUPERUSER=1
 export COMPOSER_NO_INTERACTION=1
+
+# --- config ---
 
 INSTALLER_VERSION="1.2.0"
 INSTALLER_CREDIT="by Milan · VirtCloud.net"
@@ -61,6 +72,8 @@ ADMIN_EMAIL="${ADMIN_EMAIL:-changethis@email.com}"
 ADMIN_FIRST_NAME="${ADMIN_FIRST_NAME:-Admin}"
 ADMIN_LAST_NAME="${ADMIN_LAST_NAME:-Admin}"
 APP_TIMEZONE="${APP_TIMEZONE:-Europe/Amsterdam}"
+
+# --- state ---
 
 CONFIGURE_ACCESS="no"
 ACCESS_MODE=""
@@ -125,6 +138,7 @@ ERROR_REPORTED=0
 PANEL_COMMIT=""
 PANEL_COMMIT_OLD=""
 UPDATE_BACKUP=""
+UPDATE_MAINTENANCE=0
 WINGS_VERSION_OLD=""
 WINGS_VERSION_NEW=""
 declare -a WARNINGS=()
@@ -133,6 +147,8 @@ declare -A CHECKS=()
 declare -a CHECK_ORDER=()
 
 C_RESET="" C_BOLD="" C_DIM="" C_MUTED="" C_ACCENT="" C_GREEN="" C_YELLOW="" C_RED="" C_LINE=""
+
+# --- ui ---
 
 ui_init() {
     exec 3>&1 4>&2
@@ -361,6 +377,8 @@ ui_input() {
     done
 }
 
+# --- steps ---
+
 spinner_start() {
     local label=$1
 
@@ -421,7 +439,7 @@ run_step() {
     CURRENT_STEP=""
 
     if [[ -n "${STEP_NOTE}" ]]; then
-        _term "  ${C_YELLOW}!${C_RESET} ${C_DIM}${tag}${C_RESET} ${label} ${C_DIM}— ${STEP_NOTE}${C_RESET}"
+        _term "  ${C_YELLOW}!${C_RESET} ${C_DIM}${tag}${C_RESET} ${label} ${C_DIM}- ${STEP_NOTE}${C_RESET}"
     else
         _term "  ${C_GREEN}✓${C_RESET} ${C_DIM}${tag}${C_RESET} ${label} ${C_DIM}$(( SECONDS - started ))s${C_RESET}"
     fi
@@ -444,6 +462,8 @@ vc_mktemp() {
     mktemp -p "${VC_TMPDIR:-${TMPDIR:-/tmp}}"
 }
 
+# --- output ---
+
 log() {
     local IFS=' ' msg="$*"
     _to_log "→ ${msg}"
@@ -464,6 +484,8 @@ warn() {
     _to_log "! ${msg}"
     _term "$(_indent)${C_YELLOW}!${C_RESET} ${msg}"
 }
+
+# --- errors ---
 
 mark_reported() {
     ERROR_REPORTED=1
@@ -628,6 +650,8 @@ trap 'on_interrupt TERM' TERM
 trap 'on_interrupt HUP' HUP
 trap on_exit EXIT
 
+# --- log file ---
+
 rotate_log() {
     local i
     [[ -s "${LOG_FILE}" ]] || return 0
@@ -647,6 +671,8 @@ log_init() {
     LOG_READY=1
     _to_log "==== Pterodactyl v2 Installer ${INSTALLER_VERSION} started ===="
 }
+
+# --- preflight ---
 
 require_root() {
     [[ "${EUID}" -eq 0 ]] || fatal "Run this installer as root."
@@ -704,6 +730,8 @@ generate_passwords() {
     DBNODE_PASSWORD="$(openssl rand -hex 24)"
     ADMIN_PASSWORD="Vc!$(openssl rand -hex 16)A7"
 }
+
+# --- packages ---
 
 install_dependencies() {
     rm -f /etc/apt/sources.list.d/redis.list /usr/share/keyrings/redis-archive-keyring.gpg
@@ -805,6 +833,8 @@ install_nodejs() {
     node --version
     npm --version
 }
+
+# --- panel ---
 
 panel_latest_commit() {
     curl -fsSL --max-time 15 -H 'Accept: application/vnd.github.sha' \
@@ -976,6 +1006,8 @@ EOF
     systemctl enable --now pteroq.service
 }
 
+# --- rollback ---
+
 rollback_track() {
     local file=$1 backup=$2 entry
 
@@ -1026,6 +1058,8 @@ discard_backup() {
     done
     ROLLBACK_FILES=("${ROLLBACK_FILES[@]}")
 }
+
+# --- nginx ---
 
 nginx_panel_locations() {
     cat <<EOF
@@ -1239,6 +1273,8 @@ configure_nginx() {
     systemctl restart nginx
 }
 
+# --- docker / wings ---
+
 check_virtualization() {
     local virt
     virt="$(systemd-detect-virt 2>/dev/null || true)"
@@ -1271,7 +1307,7 @@ wings_download_url() {
 }
 
 wings_version() {
-    /usr/local/bin/wings --version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+[^ ]*' | head -n1 || true
+    /usr/local/bin/wings version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+[^ ]*' | head -n1 || true
 }
 
 install_wings() {
@@ -1307,6 +1343,8 @@ EOF
 
     systemctl daemon-reload
 }
+
+# --- node ---
 
 calculate_node_resources() {
     log "Calculating node resource limits..."
@@ -1526,6 +1564,8 @@ PHP
     unset VC_DBHOST_NAME VC_DBHOST_HOST VC_DBHOST_PORT VC_DBHOST_USER VC_DBHOST_PASSWORD VC_NODE_ID
 }
 
+# --- firewall ---
+
 firewall_backend() {
     if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
         echo ufw
@@ -1618,6 +1658,8 @@ open_https_port() {
         warn "${label}: could not open TCP ${PANEL_HTTPS_PORT}."
     fi
 }
+
+# --- finish install ---
 
 create_install_marker() {
     mkdir -p "${MARKER_DIR}"
@@ -1731,6 +1773,8 @@ update_credentials() {
     fi
 }
 
+# --- validation ---
+
 is_valid_ipv4() {
     local re='^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$' octet
     [[ "$1" =~ ${re} ]] || return 1
@@ -1803,6 +1847,8 @@ is_valid_optional_email() {
     UI_ERROR="\"$1\" is not a valid email address. Leave it empty to skip."
     return 1
 }
+
+# --- network / dns ---
 
 detect_public_ip() {
     local url ip
@@ -1964,6 +2010,8 @@ dns_show_required() {
     _term "  ${C_DIM}Using Cloudflare? Set both records to \"DNS only\" (grey cloud).${C_RESET}"
 }
 
+# --- panel helpers ---
+
 detect_php_fpm_socket() {
     local socket=""
 
@@ -2103,6 +2151,8 @@ panel_settle() {
         return 1
     fi
 }
+
+# --- domain / ssl ---
 
 cert_valid_for() {
     local name=$1 dir="${LETSENCRYPT_DIR}/live/$1"
@@ -2893,6 +2943,8 @@ access_apply_steps() {
     )
 }
 
+# --- health checks ---
+
 check_result() {
     local name=$1 status=$2 detail=${3:-} color
 
@@ -3088,6 +3140,8 @@ checks_failed() {
     return 1
 }
 
+# --- summary ---
+
 ui_warnings() {
     local item
 
@@ -3169,6 +3223,8 @@ print_configure_summary() {
     ui_warnings
     _term ""
 }
+
+# --- install / configure ---
 
 run_install() {
     RUN_CONTEXT="install"
@@ -3292,6 +3348,8 @@ run_configure() {
 
 APT_KEEP_CONFIG=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 
+# --- update ---
+
 stack_versions() {
     local php mariadb node nginx redis
     php="$(php -r 'echo PHP_VERSION;' 2>/dev/null || true)"
@@ -3380,8 +3438,13 @@ update_other_packages() {
 }
 
 update_failure_hint() {
-    printf 'Update stopped; the panel may still be in maintenance mode. Backup: %s (panel.tar.gz = panel files, panel.sql.gz = database). To bring the panel back online: cd %s && php artisan up' \
-        "${UPDATE_BACKUP}" "${PANEL_DIR}"
+    if (( UPDATE_MAINTENANCE )); then
+        printf 'Update stopped; the panel is still in maintenance mode. Backup: %s (panel.tar.gz = panel files, panel.sql.gz = database). To bring the panel back online: cd %s && php artisan up' \
+            "${UPDATE_BACKUP}" "${PANEL_DIR}"
+    else
+        printf 'Update stopped; the panel itself is updated and online. Backup: %s (panel.tar.gz = panel files, panel.sql.gz = database).' \
+            "${UPDATE_BACKUP}"
+    fi
 }
 
 db_dump() {
@@ -3416,14 +3479,6 @@ update_backup() {
     log "Backup saved to ${UPDATE_BACKUP}."
 }
 
-checks_passed() {
-    local name
-    for name in "${CHECK_ORDER[@]}"; do
-        [[ "${CHECKS[${name}]}" != "FAIL" ]] || return 1
-    done
-    return 0
-}
-
 prune_update_backups() {
     local dir count
     local -a dirs=()
@@ -3443,6 +3498,7 @@ prune_update_backups() {
 }
 
 update_maintenance_on() {
+    UPDATE_MAINTENANCE=1
     panel_artisan down
 }
 
@@ -3468,14 +3524,17 @@ update_maintenance_off() {
     systemctl restart "$(basename "${PHP_FPM_SOCKET}" .sock)"
     systemctl reload-or-restart nginx
     panel_artisan up
+    UPDATE_MAINTENANCE=0
 }
 
 update_wings() {
-    local tmp
-    tmp="$(vc_mktemp)"
+    local tmp=/usr/local/bin/.wings.new
     curl -fL -o "${tmp}" "$(wings_download_url)"
     chmod 0755 "${tmp}"
-    "${tmp}" --version >/dev/null 2>&1 || fatal "The downloaded Wings binary does not run."
+    if ! "${tmp}" version >/dev/null 2>&1; then
+        rm -f "${tmp}"
+        fatal "The downloaded Wings binary does not run."
+    fi
     cp -f /usr/local/bin/wings "${UPDATE_BACKUP}/wings" 2>/dev/null || true
     mv -f "${tmp}" /usr/local/bin/wings
     restart_wings
@@ -3559,11 +3618,13 @@ run_update() {
     run_steps "${steps[@]}"
 
     final_checks update
-    if checks_passed; then
+    if ! checks_failed; then
         prune_update_backups
     fi
     print_update_summary
 }
+
+# --- main ---
 
 main() {
     ui_init
