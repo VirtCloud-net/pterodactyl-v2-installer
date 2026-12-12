@@ -25,7 +25,7 @@ The installer opens a menu. Use the arrow keys to choose and Enter to confirm:
 | Option | What it does |
 | ------ | ------------ |
 | Install Pterodactyl v2 | Full install on a fresh server. Optionally asks for the panel domain/IP and SSL first and applies them at the end of the installation. |
-| Update | Work in progress; not selectable yet. |
+| Update Pterodactyl v2 | Updates an existing panel to the latest `2.0-develop` commit and Wings to the latest release. Backs up the panel files and database first. |
 | Configure existing panel | Changes the address of an existing panel: domain or IP, DNS check, Let's Encrypt SSL and HTTP → HTTPS redirect. |
 
 The output stays minimal: one line per step, health checks only show problems, and a short summary at the end. Full command output goes to `/var/log/pterodactyl-v2-installer.log`.
@@ -42,6 +42,18 @@ Installs on a fresh server only; it stops if a panel already exists in `/var/www
 - A local database host for game server databases
 
 All generated credentials are saved to `/root/pterodactyl_credentials.txt`.
+
+## Update
+
+Updates a panel in `/var/www/pterodactyl`, also one that this installer did not install.
+
+1. Backs up the panel files (without `vendor` and `node_modules`) and the database to `/var/backups/pterodactyl/<timestamp>/`.
+2. Puts the panel in maintenance mode.
+3. Downloads the latest `2.0-develop` commit, then runs `composer install`, builds the frontend and runs the migrations.
+4. Fixes file permissions, restarts PHP-FPM, NGINX and the queue worker, and turns maintenance mode off.
+5. Updates Wings to the latest release when Wings is installed. The old binary is kept in the backup folder.
+
+If a step fails, the panel stays in maintenance mode and the installer shows where the backup is.
 
 ## Domain, DNS and SSL
 

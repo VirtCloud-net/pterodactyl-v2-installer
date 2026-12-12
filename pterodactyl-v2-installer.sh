@@ -16,6 +16,9 @@ CREDENTIALS_FILE="/root/pterodactyl_credentials.txt"
 LOG_FILE="/var/log/pterodactyl-v2-installer.log"
 MARKER_DIR="/etc/pterodactyl-installer"
 MARKER_FILE="${MARKER_DIR}/pterodactyl-installed"
+PANEL_COMMIT_FILE="${MARKER_DIR}/panel-commit"
+PANEL_BRANCH="2.0-develop"
+BACKUP_ROOT="/var/backups/pterodactyl"
 
 NGINX_SITE="/etc/nginx/sites-available/pterodactyl.conf"
 NGINX_ENABLED_SITE="/etc/nginx/sites-enabled/pterodactyl.conf"
@@ -111,6 +114,11 @@ CURRENT_STEP=""
 SPINNER_PID=""
 VC_TMPDIR=""
 ERROR_REPORTED=0
+PANEL_COMMIT=""
+PANEL_COMMIT_OLD=""
+UPDATE_BACKUP=""
+WINGS_VERSION_OLD=""
+WINGS_VERSION_NEW=""
 declare -a WARNINGS=()
 declare -a BACKUPS=()
 declare -A CHECKS=()
@@ -496,6 +504,8 @@ finish_failure() {
     if (( APPLY_ACTIVE )); then
         access_rollback
         outcome="The panel address/SSL changes were rolled back; the previous configuration is active again."
+    elif [[ "${RUN_CONTEXT}" == "update" && -n "${UPDATE_BACKUP}" ]]; then
+        outcome="$(update_failure_hint)"
     elif [[ "${RUN_CONTEXT}" == "install" && "${STEP_NO}" -gt 0 ]]; then
         outcome="Installation stopped. Components installed so far were left in place; reinstall on a fresh server after fixing the cause."
     else
@@ -572,6 +582,8 @@ on_interrupt() {
     if (( APPLY_ACTIVE )); then
         access_rollback
         _term "  ${C_ACCENT}→${C_RESET} The panel address/SSL changes were rolled back."
+    elif [[ "${RUN_CONTEXT}" == "update" && -n "${UPDATE_BACKUP}" ]]; then
+        _term "  ${C_ACCENT}→${C_RESET} $(update_failure_hint)"
     elif [[ "${RUN_CONTEXT}" == "install" && "${STEP_NO}" -gt 0 ]]; then
         _term "  ${C_ACCENT}→${C_RESET} The installation is incomplete; reinstall on a fresh server."
     else
@@ -755,20 +767,35 @@ install_nodejs() {
     npm --version
 }
 
+panel_latest_commit() {
+    curl -fsSL --max-time 15 -H 'Accept: application/vnd.github.sha' \
+        "https://api.github.com/repos/pterodactyl/panel/commits/${PANEL_BRANCH}" 2>/dev/null \
+        | grep -oE '^[0-9a-f]{40}$' || true
+}
+
+panel_fetch_source() {
+    local ref src="${VC_TMPDIR:-/tmp}/panel-src"
+
+    PANEL_COMMIT="${PANEL_COMMIT:-$(panel_latest_commit)}"
+    ref="${PANEL_COMMIT:-${PANEL_BRANCH}}"
+
+    rm -rf "${src}"
+    mkdir -p "${src}" "${PANEL_DIR}"
+    curl -fLo "${src}/panel.zip" "https://github.com/pterodactyl/panel/archive/${ref}.zip"
+    unzip -q "${src}/panel.zip" -d "${src}"
+    cp -a "${src}"/panel-*/. "${PANEL_DIR}/"
+    rm -rf "${src}"
+
+    chmod -R 755 "${PANEL_DIR}/storage" "${PANEL_DIR}/bootstrap/cache"
+    if [[ -n "${PANEL_COMMIT}" ]]; then
+        mkdir -p "${MARKER_DIR}"
+        printf '%s\n' "${PANEL_COMMIT}" > "${PANEL_COMMIT_FILE}"
+    fi
+}
+
 download_panel() {
     log "Downloading Pterodactyl Panel 2.0 development branch..."
-
-    mkdir -p "${PANEL_DIR}"
-    cd "${PANEL_DIR}"
-
-    curl -fLo panel.zip \
-        https://github.com/pterodactyl/panel/archive/refs/heads/2.0-develop.zip
-
-    unzip -q panel.zip
-    cp -a panel-2.0-develop/. .
-    rm -rf panel-2.0-develop panel.zip
-
-    chmod -R 755 storage bootstrap/cache
+    panel_fetch_source
 }
 
 build_frontend() {
@@ -1194,28 +1221,26 @@ install_docker() {
     docker --version
 }
 
+wings_download_url() {
+    local arch
+    case "$(uname -m)" in
+        x86_64|amd64) arch="amd64" ;;
+        aarch64|arm64) arch="arm64" ;;
+        *) fatal "Unsupported CPU architecture: $(uname -m)" ;;
+    esac
+    printf 'https://github.com/pterodactyl/wings/releases/latest/download/wings_linux_%s' "${arch}"
+}
+
+wings_version() {
+    /usr/local/bin/wings --version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+[^ ]*' | head -n1 || true
+}
+
 install_wings() {
     log "Installing Wings..."
 
     mkdir -p /etc/pterodactyl "${NODE_BASE}"
 
-    local arch
-    case "$(uname -m)" in
-        x86_64|amd64)
-            arch="amd64"
-            ;;
-        aarch64|arm64)
-            arch="arm64"
-            ;;
-        *)
-            fatal "Unsupported CPU architecture: $(uname -m)"
-            ;;
-    esac
-
-    curl -fL \
-        -o /usr/local/bin/wings \
-        "https://github.com/pterodactyl/wings/releases/latest/download/wings_linux_${arch}"
-
+    curl -fL -o /usr/local/bin/wings "$(wings_download_url)"
     chmod 0755 /usr/local/bin/wings
 
     cat > /etc/systemd/system/wings.service <<'EOF'
@@ -3231,6 +3256,157 @@ run_configure() {
     print_configure_summary
 }
 
+update_failure_hint() {
+    printf 'Update stopped; the panel may still be in maintenance mode. Backup: %s (panel.tar.gz = panel files, panel.sql.gz = database). To bring the panel back online: cd %s && php artisan up' \
+        "${UPDATE_BACKUP}" "${PANEL_DIR}"
+}
+
+db_dump() {
+    local dump=$1 db=$2
+    if "${dump}" --single-transaction --quick "${db}" > "${UPDATE_BACKUP}/panel.sql" 2>>"${LOG_FILE}"; then
+        return 0
+    fi
+    MYSQL_PWD="$(env_get DB_PASSWORD)" "${dump}" --single-transaction --quick \
+        -h "$(env_get DB_HOST)" -P "$(env_get DB_PORT)" -u "$(env_get DB_USERNAME)" "${db}" \
+        > "${UPDATE_BACKUP}/panel.sql"
+}
+
+update_backup() {
+    local db dump
+
+    UPDATE_BACKUP="${BACKUP_ROOT}/$(date +%Y%m%d-%H%M%S)"
+    install -d -m 0700 "${UPDATE_BACKUP}"
+
+    tar -czf "${UPDATE_BACKUP}/panel.tar.gz" \
+        --exclude="${PANEL_DIR#/}/node_modules" \
+        --exclude="${PANEL_DIR#/}/vendor" \
+        -C / "${PANEL_DIR#/}"
+
+    db="$(env_get DB_DATABASE)"
+    [[ -n "${db}" ]] || fatal "DB_DATABASE is not set in ${PANEL_DIR}/.env."
+    dump="$(command -v mariadb-dump || command -v mysqldump || true)"
+    [[ -n "${dump}" ]] || fatal "mariadb-dump/mysqldump not found; cannot back up the database."
+
+    db_dump "${dump}" "${db}"
+    gzip -f "${UPDATE_BACKUP}/panel.sql"
+    chmod 0600 "${UPDATE_BACKUP}"/*
+    log "Backup saved to ${UPDATE_BACKUP}."
+}
+
+update_maintenance_on() {
+    panel_artisan down
+}
+
+update_download_panel() {
+    panel_fetch_source
+}
+
+update_php_dependencies() {
+    cd "${PANEL_DIR}"
+    composer install --no-dev --optimize-autoloader --no-interaction
+}
+
+update_migrate() {
+    panel_artisan migrate --seed --force --no-interaction
+}
+
+update_permissions() {
+    chown -R "$(panel_owner)" "${PANEL_DIR}"
+    chmod -R 755 "${PANEL_DIR}/storage" "${PANEL_DIR}/bootstrap/cache"
+}
+
+update_maintenance_off() {
+    systemctl restart "$(basename "${PHP_FPM_SOCKET}" .sock)"
+    systemctl reload-or-restart nginx
+    panel_artisan up
+}
+
+update_wings() {
+    local tmp
+    tmp="$(vc_mktemp)"
+    curl -fL -o "${tmp}" "$(wings_download_url)"
+    chmod 0755 "${tmp}"
+    "${tmp}" --version >/dev/null 2>&1 || fatal "The downloaded Wings binary does not run."
+    cp -f /usr/local/bin/wings "${UPDATE_BACKUP}/wings" 2>/dev/null || true
+    mv -f "${tmp}" /usr/local/bin/wings
+    restart_wings
+    WINGS_VERSION_NEW="$(wings_version)"
+}
+
+short_commit() {
+    if [[ -n "$1" ]]; then printf '%s' "${1:0:7}"; else printf 'unknown'; fi
+}
+
+print_update_summary() {
+    ui_summary_title "Update complete"
+    ui_kv "Panel" "${C_ACCENT}${PANEL_URL}${C_RESET}"
+    ui_kv "Version" "${PANEL_BRANCH} @ $(short_commit "${PANEL_COMMIT}")"
+    if [[ -n "${WINGS_VERSION_NEW}" ]]; then
+        ui_kv "Wings" "${WINGS_VERSION_OLD:-unknown} → ${WINGS_VERSION_NEW}"
+    fi
+    ui_kv "Backup" "${UPDATE_BACKUP}"
+    ui_kv "Log" "${LOG_FILE}"
+
+    ui_warnings
+    _term ""
+}
+
+run_update() {
+    local tool
+
+    RUN_CONTEXT="update"
+    [[ -f "${PANEL_DIR}/artisan" && -f "${PANEL_DIR}/.env" ]] \
+        || fatal "No Pterodactyl panel found in ${PANEL_DIR}. Choose \"Install Pterodactyl v2\" instead."
+    for tool in composer npm node unzip; do
+        command -v "${tool}" >/dev/null 2>&1 || fatal "${tool} is not installed; it is needed to update the panel."
+    done
+
+    detect_php_fpm_socket
+    PANEL_URL="$(env_get APP_URL)"
+    PANEL_COMMIT_OLD="$(cat "${PANEL_COMMIT_FILE}" 2>/dev/null || true)"
+    PANEL_COMMIT="$(panel_latest_commit)"
+    if [[ -x /usr/local/bin/wings && -f "${WINGS_CONFIG}" ]]; then
+        WINGS_VERSION_OLD="$(wings_version)"
+        WINGS_VERSION_OLD="${WINGS_VERSION_OLD:-unknown}"
+    fi
+
+    ui_header "Update"
+    ui_kv "Panel" "${PANEL_URL:-unknown}"
+    ui_kv "Current" "${PANEL_BRANCH} @ $(short_commit "${PANEL_COMMIT_OLD}")"
+    ui_kv "Latest" "${PANEL_BRANCH} @ $(short_commit "${PANEL_COMMIT}")"
+    if [[ -n "${WINGS_VERSION_OLD}" ]]; then
+        ui_kv "Wings" "${WINGS_VERSION_OLD} → latest release"
+    fi
+    _term ""
+    if [[ -n "${PANEL_COMMIT}" && "${PANEL_COMMIT}" == "${PANEL_COMMIT_OLD}" ]]; then
+        ui_info "The panel is already on the latest commit."
+    fi
+    ui_info "The panel files and database are backed up to ${BACKUP_ROOT} first."
+    _term ""
+    ui_select "Start the update?" "Start update" "Cancel"
+    (( UI_CHOICE == 0 )) || ui_cancel
+
+    local -a steps=(
+        "Backing up panel and database|update_backup"
+        "Enabling maintenance mode|update_maintenance_on"
+        "Downloading Pterodactyl Panel 2.0|update_download_panel"
+        "Installing PHP dependencies|update_php_dependencies"
+        "Building panel frontend|build_frontend"
+        "Migrating database|update_migrate"
+        "Setting file permissions|update_permissions"
+        "Disabling maintenance mode|update_maintenance_off"
+    )
+    if [[ -n "${WINGS_VERSION_OLD}" ]]; then
+        steps+=("Updating Wings|update_wings")
+    fi
+
+    _term ""
+    run_steps "${steps[@]}"
+
+    final_checks update
+    print_update_summary
+}
+
 main() {
     ui_init
     require_root
@@ -3244,11 +3420,12 @@ main() {
     _term ""
     ui_select "What would you like to do?" \
         "Install Pterodactyl v2" \
-        "Update|WIP" \
+        "Update Pterodactyl v2" \
         "Configure existing panel"
 
     case "${UI_CHOICE}" in
         0) run_install ;;
+        1) run_update ;;
         2) run_configure ;;
     esac
 }
