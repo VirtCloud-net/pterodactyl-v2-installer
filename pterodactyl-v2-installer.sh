@@ -131,6 +131,7 @@ IN_STEP=0
 STEP_NO=0
 STEP_TOTAL=0
 STEP_NOTE=""
+STEP_SKIP=""
 CURRENT_STEP=""
 SPINNER_PID=""
 VC_TMPDIR=""
@@ -139,6 +140,8 @@ PANEL_COMMIT=""
 PANEL_COMMIT_OLD=""
 UPDATE_BACKUP=""
 UPDATE_MAINTENANCE=0
+APT_REFRESHED=0
+PHP_SWITCHED=0
 WINGS_VERSION_OLD=""
 WINGS_VERSION_NEW=""
 declare -a WARNINGS=()
@@ -422,6 +425,7 @@ run_step() {
 
     STEP_NO=$(( STEP_NO + 1 ))
     STEP_NOTE=""
+    STEP_SKIP=""
     CURRENT_STEP="${label}"
     IN_STEP=1
 
@@ -438,7 +442,9 @@ run_step() {
     IN_STEP=0
     CURRENT_STEP=""
 
-    if [[ -n "${STEP_NOTE}" ]]; then
+    if [[ -n "${STEP_SKIP}" ]]; then
+        _term "  ${C_DIM}✓ ${tag} ${label} · ${STEP_SKIP}${C_RESET}"
+    elif [[ -n "${STEP_NOTE}" ]]; then
         _term "  ${C_YELLOW}!${C_RESET} ${C_DIM}${tag}${C_RESET} ${label} ${C_DIM}- ${STEP_NOTE}${C_RESET}"
     else
         _term "  ${C_GREEN}✓${C_RESET} ${C_DIM}${tag}${C_RESET} ${label} ${C_DIM}$(( SECONDS - started ))s${C_RESET}"
@@ -3382,6 +3388,18 @@ version_lt() {
     [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" == "$1" ]]
 }
 
+apt_refresh() {
+    (( APT_REFRESHED )) && return 0
+    apt-get update
+    APT_REFRESHED=1
+}
+
+apt_pending() {
+    local out
+    out="$(apt-get -s install "${APT_KEEP_CONFIG[@]}" "$@" 2>/dev/null)" || return 0
+    grep -q '^Inst ' <<<"${out}"
+}
+
 update_php() {
     local current old_unit
     current="$(basename "${PHP_FPM_SOCKET}" .sock)"
@@ -3389,7 +3407,12 @@ update_php() {
     current="${current%-fpm}"
 
     add_php_repository
-    apt-get update
+    apt_refresh
+    if [[ "${current}" == "${PHP_VERSION}" ]] && ! apt_pending $(php_packages); then
+        use_php_cli
+        STEP_SKIP="already up to date"
+        return 0
+    fi
     DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_KEEP_CONFIG[@]}" $(php_packages)
     use_php_cli
     systemctl enable --now "php${PHP_VERSION}-fpm"
@@ -3412,6 +3435,7 @@ update_php() {
     fi
     systemctl reload nginx
     PHP_FPM_SOCKET="/run/php/php${PHP_VERSION}-fpm.sock"
+    PHP_SWITCHED=1
 
     old_unit="php${current}-fpm"
     if [[ -n "${current}" ]] && systemctl cat "${old_unit}.service" >/dev/null 2>&1; then
@@ -3427,7 +3451,16 @@ update_mariadb() {
     fi
     current="$(mariadb --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+-MariaDB' | cut -d- -f1 || true)"
 
-    add_mariadb_repository
+    if ! grep -qs "mariadb-server/${MARIADB_VERSION}/" /etc/apt/sources.list.d/mariadb.list; then
+        add_mariadb_repository
+        APT_REFRESHED=0
+    fi
+    apt_refresh
+    if [[ -n "${current}" ]] && ! version_lt "${current}" "${MARIADB_VERSION}" \
+        && ! apt_pending mariadb-server mariadb-client; then
+        STEP_SKIP="already up to date"
+        return 0
+    fi
     DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_KEEP_CONFIG[@]}" mariadb-server mariadb-client
     systemctl enable mariadb
     systemctl restart mariadb
@@ -3438,20 +3471,34 @@ update_mariadb() {
 }
 
 update_other_packages() {
+    local changed=0 out
+
     if version_lt "$(node_major)" "${NODE_MAJOR}"; then
         ( umask 022; curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - )
+        APT_REFRESHED=0
     fi
-    apt-get update
-    DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_KEEP_CONFIG[@]}" nodejs
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade "${APT_KEEP_CONFIG[@]}" nginx redis-server
-    nginx -t
-    systemctl reload-or-restart nginx
-    if systemctl cat redis-server.service >/dev/null 2>&1; then
-        systemctl restart redis-server
+    apt_refresh
+
+    if apt_pending nodejs; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_KEEP_CONFIG[@]}" nodejs
+        changed=1
+    fi
+    if apt_pending --only-upgrade nginx redis-server; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade "${APT_KEEP_CONFIG[@]}" nginx redis-server
+        nginx -t
+        systemctl reload-or-restart nginx
+        if systemctl cat redis-server.service >/dev/null 2>&1; then
+            systemctl restart redis-server
+        fi
+        changed=1
     fi
     if [[ -x /usr/local/bin/composer ]]; then
-        composer self-update --no-interaction
+        out="$(composer self-update --no-interaction 2>&1)"
+        printf '%s\n' "${out}"
+        grep -qi 'already using the latest' <<<"${out}" || changed=1
     fi
+
+    (( changed )) || STEP_SKIP="already up to date"
 }
 
 update_failure_hint() {
@@ -3519,16 +3566,30 @@ update_maintenance_on() {
     panel_artisan down
 }
 
+panel_up_to_date() {
+    [[ -n "${PANEL_COMMIT}" && "${PANEL_COMMIT}" == "${PANEL_COMMIT_OLD}" ]] \
+        && (( ! PHP_SWITCHED )) \
+        && [[ -f "${PANEL_DIR}/vendor/autoload.php" && -f "${PANEL_DIR}/public/assets/manifest.json" ]]
+}
+
 update_download_panel() {
+    if panel_up_to_date; then STEP_SKIP="already on the latest commit"; return 0; fi
     panel_fetch_source
 }
 
 update_php_dependencies() {
+    if panel_up_to_date; then STEP_SKIP="already up to date"; return 0; fi
     cd "${PANEL_DIR}"
     composer install --no-dev --optimize-autoloader --no-interaction
 }
 
+update_build_frontend() {
+    if panel_up_to_date; then STEP_SKIP="already up to date"; return 0; fi
+    build_frontend
+}
+
 update_migrate() {
+    if panel_up_to_date; then STEP_SKIP="already up to date"; return 0; fi
     panel_artisan migrate --seed --force --no-interaction
 }
 
@@ -3549,7 +3610,7 @@ update_wings() {
 
     latest="$(wings_latest_version)"
     if [[ -n "${latest}" && "${latest#v}" == "${WINGS_VERSION_OLD#v}" ]]; then
-        STEP_NOTE="already on ${WINGS_VERSION_OLD}"
+        STEP_SKIP="already on ${WINGS_VERSION_OLD}"
         return 0
     fi
 
@@ -3637,7 +3698,7 @@ run_update() {
         "Updating Node.js, NGINX, Redis and Composer|update_other_packages"
         "Downloading Pterodactyl Panel 2.0|update_download_panel"
         "Installing PHP dependencies|update_php_dependencies"
-        "Building panel frontend|build_frontend"
+        "Building panel frontend|update_build_frontend"
         "Migrating database|update_migrate"
         "Setting file permissions|update_permissions"
         "Disabling maintenance mode|update_maintenance_off"

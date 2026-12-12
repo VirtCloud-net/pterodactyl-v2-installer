@@ -61,6 +61,8 @@ Updates a panel in `/var/www/pterodactyl`, also one that this installer did not 
 5. Fixes file permissions, restarts PHP-FPM, NGINX and the queue worker, and turns maintenance mode off.
 6. Updates Wings to the latest release when Wings is installed. The old binary is kept in the backup folder.
 
+Parts that are already on the latest version are skipped: no reinstall and no service restart. The panel build is skipped when the panel is already on the latest commit.
+
 If a panel step fails, the panel stays in maintenance mode and the installer shows where the backup is. If only the Wings update fails, the panel is already updated and online, and the old Wings binary keeps running.
 
 After a successful update (all health checks pass), only the 3 newest backups are kept and older ones are removed. The backup of the update that just ran is always kept, so you can still roll back if a problem shows up later.
