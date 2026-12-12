@@ -11,6 +11,7 @@ export COMPOSER_NO_INTERACTION=1
 
 INSTALLER_VERSION="1.2.0"
 INSTALLER_CREDIT="by Milan · VirtCloud.net"
+INSTALLER_URL="https://raw.githubusercontent.com/VirtCloud-net/pterodactyl-v2-installer/main/pterodactyl-v2-installer.sh"
 PANEL_DIR="/var/www/pterodactyl"
 CREDENTIALS_FILE="/root/pterodactyl_credentials.txt"
 LOG_FILE="/var/log/pterodactyl-v2-installer.log"
@@ -152,7 +153,7 @@ ui_init() {
 
 ui_require_terminal() {
     if ! ( : <"${UI_IN}" ) 2>/dev/null; then
-        fatal "This installer is interactive. Run it from a terminal: bash $(basename "$0")"
+        fatal "This installer is interactive. Run it from an SSH terminal: bash <(curl -fsSL ${INSTALLER_URL})"
     fi
     exec 5<"${UI_IN}"
 }

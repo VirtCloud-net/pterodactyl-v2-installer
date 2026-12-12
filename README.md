@@ -13,11 +13,10 @@ Created by **Milan** from [VirtCloud.net](https://virtcloud.net). Free for perso
 
 ## Usage
 
-Run as root from a terminal:
+Run as root from a terminal. The script runs straight from GitHub; nothing is saved on the server:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/VirtCloud-net/pterodactyl-v2-installer/main/pterodactyl-v2-installer.sh -o installer.sh
-bash installer.sh
+bash <(curl -fsSL https://raw.githubusercontent.com/VirtCloud-net/pterodactyl-v2-installer/main/pterodactyl-v2-installer.sh)
 ```
 
 The installer opens a menu. Use the arrow keys to choose and Enter to confirm:
@@ -98,7 +97,7 @@ Set `SERVER_IP` to the public IP when the server sits behind NAT. The panel, Win
 Example:
 
 ```bash
-ADMIN_EMAIL=admin@example.com bash installer.sh
+ADMIN_EMAIL=admin@example.com bash <(curl -fsSL https://raw.githubusercontent.com/VirtCloud-net/pterodactyl-v2-installer/main/pterodactyl-v2-installer.sh)
 ```
 
 ## Ports
